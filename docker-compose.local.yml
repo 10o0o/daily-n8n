@@ -1,0 +1,8 @@
+services:
+  postgres:
+    container_name: daily-n8n-local-postgres
+
+  n8n:
+    container_name: daily-n8n-local
+    ports:
+      - "127.0.0.1:${LOCAL_N8N_PORT:-5678}:5678"

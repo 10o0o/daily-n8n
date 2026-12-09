@@ -1,0 +1,16 @@
+services:
+  postgres:
+    container_name: daily-n8n-postgres
+    networks:
+      - default
+
+  n8n:
+    container_name: daily-n8n
+    networks:
+      - default
+      - my_cloud_proxy
+
+networks:
+  my_cloud_proxy:
+    name: my-cloud_default
+    external: true

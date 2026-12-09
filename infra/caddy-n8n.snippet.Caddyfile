@@ -1,0 +1,6 @@
+n8n.oraeweb.com {
+	reverse_proxy daily-n8n:5678 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}

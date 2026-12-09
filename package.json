@@ -1,0 +1,22 @@
+{
+  "name": "daily-n8n",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first n8n workflow project synced with my-cloud Docker deployment",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "local:up": "docker compose -f docker-compose.yml -f docker-compose.local.yml up -d",
+    "local:down": "docker compose -f docker-compose.yml -f docker-compose.local.yml down",
+    "local:logs": "docker compose -f docker-compose.yml -f docker-compose.local.yml logs -f n8n",
+    "wf:pull-local": "node scripts/wf-pull-local.mjs",
+    "wf:pull-prod": "node scripts/wf-pull-prod.mjs",
+    "wf:push-local": "node scripts/wf-push-local.mjs",
+    "wf:diff": "node scripts/wf-deploy.mjs --dry-run",
+    "wf:deploy": "node scripts/wf-deploy.mjs",
+    "deploy:infra": "bash scripts/deploy-infra.sh",
+    "deploy": "bash scripts/deploy.sh",
+    "backup:prod": "bash scripts/backup-prod.sh",
+    "status:prod": "bash scripts/status-prod.sh"
+  }
+}

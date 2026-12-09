@@ -1,0 +1,17 @@
+# Secrets & environment files
+.env
+.env.local
+.env.prod
+*.env
+!.env.example
+!.env.prod.example
+
+# Local backups & logs
+.backups/
+backups/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+node_modules/
