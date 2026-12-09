@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Block accidentally staged secret env files (allow *.example templates)
+staged_secrets=$(git diff --cached --name-only | grep -E '(^|/)\.env($|\.)' | grep -vE '\.example$' || true)
+if [[ -n "$staged_secrets" ]]; then
+  echo "[pre-commit] Blocked: secret environment file(s) staged:" >&2
+  echo "$staged_secrets" >&2
+  exit 1
+fi
+
+npm run check

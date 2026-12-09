@@ -64,7 +64,10 @@ npm run wf:deploy
 ### 유용한 명령어
 | 명령어 | 설명 |
 | :--- | :--- |
-| `npm test` | 동기화/정규화/Credential 매핑 단위 테스트 |
+| `npm run check` | 전체 Fast Check (`lint:repo` + `test`) — 커밋·PR 전 기본 검증 |
+| `npm run lint:repo` | `.mjs` 문법 검사 + `workflows/*.json` 정규화·시크릿 검사 |
+| `npm test` | 단위·통합 테스트 (`node --test`) |
+| `npm run hooks:install` | `.githooks/pre-commit` 훅 활성화 (시크릿 스테이징 차단 + `npm run check`) |
 | `npm run wf:pull-local` | 로컬 n8n → `workflows/*.json` 추출 |
 | `npm run wf:pull-prod` | 운영 n8n → `workflows/*.json` 역동기화 (운영 UI 긴급 수정 회수) |
 | `npm run wf:push-local` | `workflows/*.json` → 로컬 n8n 반영 |

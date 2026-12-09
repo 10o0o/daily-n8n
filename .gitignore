@@ -6,9 +6,12 @@
 !.env.example
 !.env.prod.example
 
-# Local backups & logs
+# Local backups, scratch outputs & logs
 .backups/
 backups/
+tmp/
+outputs/
+*.tmp
 *.log
 
 # OS / Editor
