@@ -10,6 +10,11 @@ services:
       - default
       - my_cloud_proxy
 
+  n8n-runners:
+    container_name: daily-n8n-runners
+    networks:
+      - default
+
 networks:
   my_cloud_proxy:
     name: my-cloud_default

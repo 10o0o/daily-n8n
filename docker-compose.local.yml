@@ -6,3 +6,6 @@ services:
     container_name: daily-n8n-local
     ports:
       - "127.0.0.1:${LOCAL_N8N_PORT:-5678}:5678"
+
+  n8n-runners:
+    container_name: daily-n8n-local-runners
