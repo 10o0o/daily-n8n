@@ -1,0 +1,97 @@
+{
+  "project": "daily-n8n",
+  "branchName": "ralph/meeting-transcribe-summarize",
+  "sourcePrd": "tasks/prd-meeting-transcribe-summarize.md",
+  "prTitle": "긴 회의 녹음 자동 전사·요약 n8n 워크플로우 추가",
+  "description": "Google Drive 회의_녹음/inbox/의 15분~1시간+ 회의 녹음을 순수 n8n 워크플로우와 최신 Gemini REST API(Files API + Interactions API background: true, gemini-4-hydrogen 전사 → 결정론적 PII/사전 마스킹 → gemini-4-neon 요약)로 무중단 처리해 통합 마크다운 회의록을 outputs/에 저장하고 Drive 상태 폴더와 md5Checksum 기반으로 멱등성·프라이버시를 보장한다.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "오디오 수집 필터·중복 검사(멱등성) 및 Drive 상태 폴더 계약 모듈 구현",
+      "description": "사용자로서, inbox/에 업로드 완료된 오디오 파일만 1건씩 안전하게 선점하고 이미 처리된 동일 파일의 재업로드는 AI 과금 없이 자동 스킵하고 싶다.",
+      "acceptanceCriteria": [
+        "순수 Node.js 22+ ESM 모듈(scripts/lib/meeting/ 등)에 회의_녹음(1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS) 하위 상태 폴더(inbox, processing, outputs, processed, failed) ID·모델·쿨다운·분할 윈도우 기본값 및 $env.MEETING_* 오버라이드 설정 해석기를 구현한다",
+        "inbox/ 목록 필터가 지원 오디오 MIME(audio/*) 또는 허용 확장자(.mp3, .m4a, .wav, .ogg, .flac, .aac, .webm)만 허용하고, modifiedTime이 60초(설정값) 미만인 업로드 진행 중 파일을 제외하며, modifiedTime 오름차순으로 가장 오래된 1건만 선택한다",
+        "outputs/ 기존 파일 목록의 appProperties(sourceMd5, sourceFileId)와 대상 파일의 md5Checksum·id를 대조해 SKIP_DUPLICATE 또는 CLAIM_NEW 판정과 Drive 이동(inbox→processing / 중복 시 inbox→processed) 요청 파라미터를 생성한다 (md5Checksum 누락 시 sourceFileId 폴백)",
+        "node:test 단위 테스트가 지원/미지원 파일 필터, 60초 쿨다운 경계값, 오래된 1건 선택, 동일 MD5 재업로드(다른 fileId) 중복 스킵, 동일 fileId 스킵, 빈 목록 처리를 검증한다",
+        "Tests pass (npm run check: lint:repo + node:test 통과)",
+        "Typecheck passes"
+      ],
+      "priority": 1,
+      "tier": "standard",
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "Gemini Files API 업로드 및 Step 1 장시간 전사(gemini-4-hydrogen) 분할·병합 모듈 구현",
+      "description": "사용자로서, 1시간 이상 긴 회의 녹음도 HTTP 타임아웃이나 출력 잘림·반복 없이 끝까지 전사하고 처리 완료·실패 시 서버 임시 리소스를 즉시 삭제하고 싶다.",
+      "acceptanceCriteria": [
+        "Gemini Files API 2단계 Resumable Upload(POST /upload/v1beta/files start 헤더, PUT upload_url finalize 헤더), 상태 확인 판정(ACTIVE / PROCESSING / FAILED), 즉시 삭제 요청(DELETE /v1beta/{file.name}) 빌더 및 파서를 순수 ESM 모듈로 구현한다",
+        "Interactions API Step 1 요청 빌더(POST /v1beta/interactions, Api-Revision: 2026-05-20, model: gemini-4-hydrogen, background: true, generation_config: { thinking_level: low, max_output_tokens: 131072 }, Structured JSON response_format)와 상태 판정(in_progress/queued/completed/incomplete/failed/cancelled), 취소·삭제 요청(POST .../cancel, DELETE .../interactions/{id}) 빌더를 구현한다",
+        "REST 응답 추출기가 SDK 전용 output_text에 의존하지 않고 steps[] 내 모든 type === model_output의 text 파트를 순서대로 결합하며, 깨진 JSON 응답 시 원문 텍스트 보존 기반의 안전 Fallback 또는 명시적 구조화 오류를 반환한다",
+        "장시간 녹음(추정 길이 30분 초과 또는 reached_end === false / status === incomplete) 대응 25분 윈도우·30초 오버랩(00:00~25:00, 24:30~49:30, ...) 커서 생성기와 오버랩 경계 중복 발화 제거·타임스탬프 정렬·화자 라벨(화자 A/B/...) 정규화 병합기를 구현한다",
+        "node:test 단위 테스트가 다중 hop steps 결합, 25분+30초 오버랩 중복 제거 병합, reached_end: false 커서 진행, incomplete/failed/취소 상태 처리, 비JSON 응답 Fallback을 검증한다",
+        "Tests pass (npm run check: lint:repo + node:test 통과)",
+        "Typecheck passes"
+      ],
+      "priority": 2,
+      "tier": "hard",
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "결정론적 프라이버시 마스킹 계층(화자 익명화·정규식 PII·커스텀 사전) 구현",
+      "description": "사용자로서, 실제 회의 녹음의 개인정보와 사내 민감 고유명사가 Step 2 요약 모델과 최종 마크다운 파일에 노출되지 않도록 Step 1 직후 결정론적으로 마스킹하고 싶다.",
+      "acceptanceCriteria": [
+        "Step 1 전사 세그먼트를 받아 Step 2 전달 전에 실행되는 결정론적 마스킹 파이프라인을 구현하고, 화자 A~Z 형식이 아닌 실명·직급 형태 화자 라벨을 등장 순서대로 화자 A, 화자 B 등으로 강제 재매핑한다",
+        "정규식 PII 마스킹이 한국 휴대폰/유선전화([PHONE]), 이메일([EMAIL]), 주민등록번호·사업자등록번호([ID_NUM]), 계좌·카드번호 패턴([ACCOUNT]), API 키·Bearer 토큰([SECRET]), IPv4 주소([IP])를 치환한다",
+        "선택적 커스텀 치환 사전(masking-rules.json: { replacements: [{ from, to }] }) 파서·적용기가 파일 부재·빈 사전 시 무오류 통과하고, 긴 문자열(from.length 내림차순) 우선 치환으로 부분 문자열 충돌을 방지하며, 손상된 JSON/스키마 입력 시 경고 플래그를 남기고 정규식 마스킹으로 안전 폴백한다",
+        "반환 메타데이터에는 유형별 치환 건수 통계(masked_counts)만 기록하고 마스킹 전 원본 민감 문자열은 절대 포함하지 않는다",
+        "node:test 단위 테스트가 각 PII 유형, 화자 실명 재매핑, 커스텀 사전 우선순위, 빈/손상 사전 폴백, 반환 메타데이터 원본 미잔류 불변 조건을 검증한다",
+        "Tests pass (npm run check: lint:repo + node:test 통과)",
+        "Typecheck passes"
+      ],
+      "priority": 3,
+      "tier": "standard",
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "Step 2 요약(gemini-4-neon), 통합 마크다운 렌더링 및 Discord 메타 알림 모듈 구현",
+      "description": "사용자로서, 마스킹된 전사본 기반의 구조화 회의록과 전체 전사록을 단일 마크다운으로 얻고 완료·실패 여부를 민감 내용 노출 없이 Discord로 알림받고 싶다.",
+      "acceptanceCriteria": [
+        "Step 2 Interactions API 요청 빌더(model: gemini-4-neon, background: true, thinking_level: medium, Api-Revision: 2026-05-20, Structured JSON response_format)가 마스킹 완료된 전사 텍스트만 입력받고 원본 오디오 file_uri는 절대 포함하지 않음을 보장한다",
+        "Step 2 응답 스키마(title, executive_summary, agenda_items, decisions, action_items, open_issues, keywords) 검증기와 파싱 실패 시 마스킹된 전사록을 유실 없이 보존하는 안전 Fallback(summary_fallback: true + 경고 섹션)을 구현한다",
+        "통합 마크다운 렌더러가 안전한 파일명(YYYY-MM-DD_<sanitized_basename>.md, 경로 탈출/금지 문자 제거), YAML Frontmatter, 상단 회의록(핵심 요약·안건별 논의·결정 사항·액션 아이템 표·오픈 이슈), 구분선(---) 하단 익명화 타임스탬프 전사록, Drive 업로드 appProperties(sourceFileId, sourceMd5, processedAt, pipelineVersion)를 생성한다",
+        "Discord 완료/중복 스킵/실패 3종 알림 페이로드 빌더가 파일명·상태·소요시간·마스킹 건수·Drive 링크·실패 단계만 포함하고 전사 원문·요약 본문·원본 PII를 절대 포함하지 않는다",
+        "node:test 단위 테스트가 정상/Fallback 마크다운 렌더링, 파일명 새니타이징, Step 2 오디오 URI 미포함 불변 조건, Discord 민감정보 비노출 불변 조건을 검증한다",
+        "Tests pass (npm run check: lint:repo + node:test 통과)",
+        "Typecheck passes"
+      ],
+      "priority": 4,
+      "tier": "standard",
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "n8n 워크플로우 조립기 및 workflows/02-meeting-transcribe-summarize.json 생성·계약 검증",
+      "description": "운영자로서, 단위 테스트로 검증된 순수 로직이 반영되고 정리(finally)·오류 격리·GitOps 보안 규약을 만족하는 정규화 n8n 워크플로우 JSON을 생성·유지하고 싶다.",
+      "acceptanceCriteria": [
+        "결정론적 워크플로우 생성 스크립트(scripts/build-meeting-workflow.mjs)를 구현해 workflows/02-meeting-transcribe-summarize.json을 생성하며, 내부 Code 노드는 외부 npm 의존성 없이 n8n-runners에서 독립 실행 가능한 JS로 구성한다",
+        "생성된 workflows/02-meeting-transcribe-summarize.json이 active: false, settings(executionOrder: v1, binaryMode: separate, saveDataSuccessExecution: none, saveDataErrorExecution: all), 이름 기반 Credential 참조(Google Drive account, Gemini API Key, Discord Webhook account — ID 미포함) 규약을 준수하고 validateWorkflowJson 검증을 0건 오류로 통과한다",
+        "워크플로우 노드 그래프가 전체 파이프라인(Schedule 5분 + Manual Trigger → Config → inbox 조회/필터 → outputs 중복 검사 및 스킵 분기 → processing 선점 → Drive 다운로드 → Files API Resumable Upload/ACTIVE 폴링 → Step 1 gemini-4-hydrogen 전사 루프 및 Interaction DELETE → 선택적 masking-rules.json 로드·PII/사전 마스킹 → Step 2 gemini-4-neon 요약 및 Interaction DELETE → 통합 MD 렌더링·outputs 업로드 → processed 이동 → Files API DELETE → Discord 완료 알림)과 실패 분기(failed 이동 + Files API/Interaction 정리 + Discord 실패 알림)를 완결되게 연결한다",
+        "node:test 계약 테스트가 생성된 워크플로우 JSON의 정규화·연결 무결성·시크릿 부재·Credential 이름 매핑(resolveCredentialsForTarget)·정리 노드 존재·active: false 기본값을 검증한다",
+        "운영 배포(wf:deploy, deploy)는 실행하지 않으며, Tests pass (npm run check: lint:repo + node:test 전체 통과)",
+        "Typecheck passes"
+      ],
+      "priority": 5,
+      "tier": "hard",
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
