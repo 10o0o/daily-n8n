@@ -511,3 +511,120 @@ test("stepWindowedTranscriptionState discards truncated JSON fallbacks across fi
   assert.equal(f2.mergedTranscript.segments.length, 0);
   assert.ok(f2.mergedTranscript.fallbackText.includes("잘린 원문"));
 });
+
+test("stepWindowedTranscriptionState resumes mid-truncated incomplete window from lastTimestamp-overlap and retries/fails broken windows without skipping audio", () => {
+  const initialState = {
+    cursor: createWindowCursor({ windowMinutes: 25, overlapSeconds: 30, maxWindows: 10, startSeconds: 0 }),
+    collectedWindows: [],
+    fallbackTexts: [],
+    previousSpeakers: [],
+    passCount: 1,
+    windowRetryCount: 0,
+  };
+
+  // 1. Window 0 (00:00~25:00) is incomplete and stopped at 10:00 (600s) -> must resume at 09:30 (570s), NOT 24:30 (1470s)
+  const partialWin0 = parseStep1TranscriptResponse({
+    id: "int_win0_partial",
+    status: "incomplete",
+    steps: [
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              reached_end: false,
+              segments: [
+                { start: "00:05", speaker: "화자 A", text: "오프닝 발언입니다." },
+                { start: "10:00", speaker: "화자 B", text: "여기까지 전사되고 출력이 잘렸습니다." },
+              ],
+            }),
+          },
+        ],
+      },
+    ],
+  });
+
+  const afterPartial = stepWindowedTranscriptionState({
+    transcribeState: initialState,
+    parsed: partialWin0,
+    interactionStatus: "incomplete",
+  });
+  assert.equal(afterPartial.hasMoreWindows, true);
+  assert.equal(afterPartial.transcribeState.collectedWindows.length, 1);
+  assert.equal(afterPartial.transcribeState.cursor.currentWindow.startSeconds, 570);
+  assert.equal(afterPartial.transcribeState.cursor.currentWindow.startLabel, "09:30");
+
+  // 2. Next window (09:30~34:30) returns broken JSON -> retries the EXACT SAME window (570s) instead of jumping ahead
+  const brokenWin = parseStep1TranscriptResponse({
+    id: "int_win1_broken",
+    status: "completed",
+    steps: [
+      {
+        type: "model_output",
+        content: [{ type: "text", text: '{"reached_end":false,"segments":[{"start":"09:35","text":"깨짐' }],
+      },
+    ],
+  });
+
+  const retry1 = stepWindowedTranscriptionState({
+    transcribeState: afterPartial.transcribeState,
+    parsed: brokenWin,
+    interactionStatus: "completed",
+  });
+  assert.equal(retry1.hasMoreWindows, true);
+  assert.equal(retry1.transcribeState.cursor.currentWindow.startSeconds, 570);
+  assert.equal(retry1.transcribeState.windowRetryCount, 1);
+
+  const retry2 = stepWindowedTranscriptionState({
+    transcribeState: retry1.transcribeState,
+    parsed: brokenWin,
+    interactionStatus: "completed",
+  });
+  assert.equal(retry2.hasMoreWindows, true);
+  assert.equal(retry2.transcribeState.cursor.currentWindow.startSeconds, 570);
+  assert.equal(retry2.transcribeState.windowRetryCount, 2);
+
+  // 3. Exhausting retries when prior valid windows exist must fail explicitly rather than omitting the window silently
+  assert.throws(
+    () =>
+      stepWindowedTranscriptionState({
+        transcribeState: retry2.transcribeState,
+        parsed: brokenWin,
+        interactionStatus: "completed",
+      }),
+    /STEP1_WINDOW_FAILED/,
+  );
+
+  // 4. Succeeding on retry1 recovers seamlessly with zero missing gap
+  const recoveredWin = parseStep1TranscriptResponse({
+    id: "int_win1_ok",
+    status: "completed",
+    steps: [
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              reached_end: true,
+              segments: [
+                { start: "10:00", speaker: "화자 B", text: "여기까지 전사되고 출력이 잘렸습니다." },
+                { start: "15:20", speaker: "화자 A", text: "누락 없이 이어진 후반 발언입니다." },
+              ],
+            }),
+          },
+        ],
+      },
+    ],
+  });
+  const done = stepWindowedTranscriptionState({
+    transcribeState: retry1.transcribeState,
+    parsed: recoveredWin,
+    interactionStatus: "completed",
+  });
+  assert.equal(done.hasMoreWindows, false);
+  assert.equal(done.mergedTranscript.segments.length, 3);
+  assert.equal(done.mergedTranscript.duplicatesRemoved, 1);
+  assert.equal(done.mergedTranscript.fallbackText, "");
+});

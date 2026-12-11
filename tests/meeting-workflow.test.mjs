@@ -146,6 +146,7 @@ test("workflow graph wires full pipeline, triggers, cleanup nodes, and failure i
     "Config",
     "List Inbox Files",
     "Select Next Inbox Audio",
+    "If More Inbox Pages",
     "List Outputs Files",
     "Check Duplicate & Plan Claim",
     "Move Duplicate to Processed",
@@ -648,4 +649,83 @@ test("build-meeting-workflow CLI handles --help and rejects unknown flags withou
   }
   assert.notEqual(failedExitCode, 0, "Unknown CLI option must exit non-zero");
   assert.equal(fs.statSync(WORKFLOW_PATH).mtimeMs, mtimeBefore, "Unknown CLI option must not write workflow file");
+});
+
+test("Select Next Inbox Audio paginates via nextPageToken when page 1 has only unsupported files and Check Duplicate reads page 2 result", () => {
+  const wf = loadWorkflowFile();
+  const byName = new Map(wf.nodes.map((n) => [n.name, n]));
+  const config = runN8nCodeNode(byName.get("Config"), {})[0].json.config;
+  const mergeFailedOut = {
+    config,
+    folders: { ...config.folders, processing: "proc-1", failed: "fail-1" },
+    startedAtMs: Date.now(),
+    startedAtIso: "2026-12-11T10:00:00.000Z",
+    inboxPageCount: 0,
+    maxInboxPages: 20,
+    inboxListRequest: {
+      url: "https://www.googleapis.com/drive/v3/files",
+      query: { q: "initial", fields: "nextPageToken,files(id)", orderBy: "modifiedTime asc", pageSize: 50 },
+    },
+  };
+
+  // Page 1: only unsupported files + nextPageToken
+  const page1Out = runN8nCodeNode(byName.get("Select Next Inbox Audio"), {
+    inputJson: {
+      nextPageToken: "next_tok_2",
+      files: [
+        { id: "doc-1", name: "notes.pdf", mimeType: "application/pdf", modifiedTime: "2026-12-11T01:00:00.000Z" },
+      ],
+    },
+    nodeOutputs: {
+      "Merge Failed Folder": mergeFailedOut,
+    },
+  })[0].json;
+
+  assert.equal(page1Out.hasCandidate, false);
+  assert.equal(page1Out.hasMoreInboxPages, true);
+  assert.equal(page1Out.inboxPageCount, 1);
+  assert.equal(page1Out.inboxListRequest.query.pageToken, "next_tok_2");
+
+  // Page 2: eligible audio found
+  const page2Out = runN8nCodeNode(byName.get("Select Next Inbox Audio"), {
+    inputJson: {
+      files: [
+        {
+          id: "audio-p2",
+          name: "page2-meeting.mp3",
+          mimeType: "audio/mpeg",
+          modifiedTime: "2026-12-11T02:00:00.000Z",
+          md5Checksum: "ff00aa",
+        },
+      ],
+    },
+    nodeOutputs: {
+      "Merge Failed Folder": mergeFailedOut,
+      "Select Next Inbox Audio": [page1Out],
+    },
+  })[0].json;
+
+  assert.equal(page2Out.hasCandidate, true);
+  assert.equal(page2Out.hasMoreInboxPages, false);
+  assert.equal(page2Out.targetFile.id, "audio-p2");
+
+  // Check Duplicate & Plan Claim must read latest (page 2) candidate, not page 1 null
+  const claimOut = runN8nCodeNode(byName.get("Check Duplicate & Plan Claim"), {
+    inputJson: { files: [] },
+    nodeOutputs: {
+      "Select Next Inbox Audio": [page1Out, page2Out],
+    },
+  })[0].json;
+
+  assert.equal(claimOut.isDuplicate, false);
+  assert.equal(claimOut.targetFile.id, "audio-p2");
+  assert.equal(claimOut.claimPlan.decision, "CLAIM_NEW");
+
+  // Verify pagination loop connection: If More Inbox Pages true -> List Inbox Files
+  const pageLoopLinks = wf.connections?.["If More Inbox Pages"]?.main?.[0] ?? [];
+  assert.equal(
+    pageLoopLinks.some((l) => l.node === "List Inbox Files"),
+    true,
+    "If More Inbox Pages true branch must loop back to List Inbox Files",
+  );
 });

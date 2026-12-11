@@ -468,13 +468,23 @@ export function stepWindowedTranscriptionState({
   const fallbackTexts = Array.isArray(ts.fallbackTexts) ? [...ts.fallbackTexts] : [];
   const speakerSet = new Set(Array.isArray(ts.previousSpeakers) ? ts.previousSpeakers : []);
   const passCount = (typeof ts.passCount === "number" && Number.isFinite(ts.passCount) ? ts.passCount : 0) + 1;
+  const currentRetryCount =
+    typeof ts.windowRetryCount === "number" && Number.isFinite(ts.windowRetryCount)
+      ? ts.windowRetryCount
+      : 0;
+  const maxWindowRetries =
+    typeof config?.chunking?.maxWindowRetries === "number" && config.chunking.maxWindowRetries >= 0
+      ? Math.floor(config.chunking.maxWindowRetries)
+      : 2;
 
   const isFirstPass = !ts.cursor;
   const isFallback = safeParsed.fallback === true || safeParsed.ok === false;
+  const isIncomplete = String(interactionStatus || "").trim().toLowerCase() === "incomplete";
   const windowStart = ts.cursor?.currentWindow?.startSeconds ?? 0;
 
   let nextCursor = ts.cursor;
   let hasMoreWindows = false;
+  let nextWindowRetryCount = 0;
 
   if (isFirstPass) {
     const needsWindowing = shouldUseWindowedTranscription({
@@ -487,7 +497,7 @@ export function stepWindowedTranscriptionState({
     const fullyCoveredFirstPass =
       !isFallback &&
       safeParsed.reachedEnd === true &&
-      String(interactionStatus || "").trim().toLowerCase() !== "incomplete" &&
+      !isIncomplete &&
       (safeParsed.estimatedDurationSeconds === null ||
         safeParsed.estimatedDurationSeconds === undefined ||
         safeParsed.lastTimestampSeconds >= safeParsed.estimatedDurationSeconds - 60);
@@ -537,6 +547,9 @@ export function stepWindowedTranscriptionState({
       (!isFallback || safeParsed.fallbackKind === "TIMESTAMPED_LINES") &&
       Array.isArray(safeParsed.segments) &&
       safeParsed.segments.length > 0;
+    const currentWin = ts.cursor.currentWindow;
+    const overlap = ts.cursor.overlapSeconds;
+    const windowsProcessed = ts.cursor.windowsProcessed + 1;
 
     if (canKeepSegments) {
       collectedWindows.push({
@@ -549,12 +562,82 @@ export function stepWindowedTranscriptionState({
           speakerSet.add(seg.speaker.trim());
         }
       }
-    } else if (typeof safeParsed.rawText === "string" && safeParsed.rawText.trim()) {
-      fallbackTexts.push(safeParsed.rawText.trim());
-    }
 
-    nextCursor = advanceWindowCursor(ts.cursor, { reachedEnd: safeParsed.reachedEnd });
-    hasMoreWindows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
+      const lastTs = Math.floor(safeParsed.lastTimestampSeconds ?? windowStart);
+      const normalNextStart = currentWin.startSeconds + ts.cursor.stepSeconds;
+
+      if (isIncomplete && safeParsed.reachedEnd !== true && lastTs < normalNextStart) {
+        if (windowsProcessed >= ts.cursor.maxWindows) {
+          throw new Error(
+            `STEP1_WINDOW_INCOMPLETE_MAX_WINDOWS: window ${currentWin.startLabel}~${currentWin.endLabel} stopped at ${formatTimestamp(lastTs)}`,
+          );
+        }
+        if (lastTs > currentWin.startSeconds) {
+          // Resume from last confirmed timestamp minus overlap instead of jumping ahead and omitting audio
+          const resumeStart = Math.max(currentWin.startSeconds, lastTs - overlap);
+          const nextIndex = ts.cursor.index + 1;
+          nextCursor = {
+            ...ts.cursor,
+            index: nextIndex,
+            windowsProcessed,
+            done: false,
+            stopReason: null,
+            currentWindow: buildWindowDescriptor(nextIndex, resumeStart, ts.cursor.windowSeconds),
+          };
+          nextWindowRetryCount = 0;
+          hasMoreWindows = true;
+        } else if (currentRetryCount < maxWindowRetries) {
+          // Zero forward progress on an incomplete window -> retry same window
+          nextCursor = {
+            ...ts.cursor,
+            windowsProcessed,
+          };
+          nextWindowRetryCount = currentRetryCount + 1;
+          hasMoreWindows = true;
+        } else {
+          throw new Error(
+            `STEP1_WINDOW_INCOMPLETE_STALLED: window ${currentWin.startLabel}~${currentWin.endLabel} made no progress after ${currentRetryCount + 1} attempts`,
+          );
+        }
+      } else {
+        nextCursor = advanceWindowCursor(ts.cursor, { reachedEnd: safeParsed.reachedEnd });
+        nextWindowRetryCount = 0;
+        hasMoreWindows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
+      }
+    } else {
+      if (typeof safeParsed.rawText === "string" && safeParsed.rawText.trim()) {
+        fallbackTexts.push(safeParsed.rawText.trim());
+      }
+
+      const canRetrySameWindow =
+        currentRetryCount < maxWindowRetries && windowsProcessed < ts.cursor.maxWindows;
+
+      if (canRetrySameWindow) {
+        // Retry the exact same window instead of skipping ahead and creating an audio gap
+        nextCursor = {
+          ...ts.cursor,
+          windowsProcessed,
+        };
+        nextWindowRetryCount = currentRetryCount + 1;
+        hasMoreWindows = true;
+      } else if (collectedWindows.length > 0) {
+        // Never silently publish a partial transcript with an omitted window gap
+        throw new Error(
+          `STEP1_WINDOW_FAILED: window ${currentWin.startLabel}~${currentWin.endLabel} failed (${safeParsed.parseError || "NO_SEGMENTS"}) after ${currentRetryCount + 1} attempts`,
+        );
+      } else {
+        nextCursor = {
+          ...ts.cursor,
+          windowsProcessed,
+          done: true,
+          stopReason:
+            windowsProcessed >= ts.cursor.maxWindows ? "MAX_WINDOWS_REACHED" : "WINDOW_RETRIES_EXHAUSTED",
+          currentWindow: null,
+        };
+        nextWindowRetryCount = currentRetryCount + 1;
+        hasMoreWindows = false;
+      }
+    }
   }
 
   const nextTranscribeState = {
@@ -563,6 +646,7 @@ export function stepWindowedTranscriptionState({
     fallbackTexts,
     previousSpeakers: Array.from(speakerSet),
     passCount,
+    windowRetryCount: nextWindowRetryCount,
   };
 
   if (hasMoreWindows) {

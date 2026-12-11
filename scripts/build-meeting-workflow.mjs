@@ -517,8 +517,8 @@ const folders = {
   ...base.folders,
   failed: base.folders.failed || String(created?.id || "").trim(),
 };
-const inboxListRequest = buildDriveListInboxRequest(folders.inbox, 50);
-return [{ json: { ...base, folders, inboxListRequest } }];`,
+const inboxListRequest = buildDriveListInboxRequest(folders.inbox, { pageSize: 50 });
+return [{ json: { ...base, folders, inboxPageCount: 0, maxInboxPages: 20, inboxListRequest } }];`,
     ),
   );
 
@@ -526,7 +526,7 @@ return [{ json: { ...base, folders, inboxListRequest } }];`,
   nodes.push(
     makeHttpNode("List Inbox Files", [2400, 80], {
       method: "GET",
-      url: "={{ $json.inboxListRequest.url }}",
+      url: "={{ $json.inboxListRequest.query.pageToken ? $json.inboxListRequest.url + '?pageToken=' + encodeURIComponent($json.inboxListRequest.query.pageToken) : $json.inboxListRequest.url }}",
       auth: "drive",
       queryParams: [
         { name: "q", value: "={{ $json.inboxListRequest.query.q }}" },
@@ -543,19 +543,30 @@ return [{ json: { ...base, folders, inboxListRequest } }];`,
       [2640, 80],
       ["ingest"],
       `
-const { selectNextInboxAudioFile, buildDriveListOutputsRequest } = __m_ingest;
+const { selectNextInboxAudioFile, buildDriveListInboxRequest, buildDriveListOutputsRequest } = __m_ingest;
 const base = safeFirst("Merge Failed Folder");
-const files = Array.isArray($input.first()?.json?.files) ? $input.first().json.files : [];
+const prevPageState = safeLast("Select Next Inbox Audio");
+const incoming = $input.first()?.json || {};
+const files = Array.isArray(incoming.files) ? incoming.files : [];
 const selection = selectNextInboxAudioFile(files, {
   cooldownSeconds: base.config.cooldownSeconds,
 });
 const hasCandidate = Boolean(selection.selected);
+const nextPageToken = typeof incoming.nextPageToken === "string" ? incoming.nextPageToken.trim() : "";
+const inboxPageCount = (prevPageState?.inboxPageCount || 0) + 1;
+const maxInboxPages = base.maxInboxPages || 20;
+const hasMoreInboxPages = !hasCandidate && Boolean(nextPageToken) && inboxPageCount < maxInboxPages;
 
 return [
   {
     json: {
       ...base,
       hasCandidate,
+      hasMoreInboxPages,
+      inboxPageCount,
+      inboxListRequest: hasMoreInboxPages
+        ? buildDriveListInboxRequest(base.folders.inbox, { pageSize: 50, pageToken: nextPageToken })
+        : base.inboxListRequest,
       targetFile: selection.selected,
       selectionSummary: {
         eligibleCount: selection.eligibleCount,
@@ -572,6 +583,8 @@ return [
   );
 
   nodes.push(makeIfBooleanNode("If Audio Found", [2880, 80], "={{ $json.hasCandidate }}"));
+
+  nodes.push(makeIfBooleanNode("If More Inbox Pages", [2880, 260], "={{ $json.hasMoreInboxPages }}"));
 
   nodes.push({
     parameters: {},
@@ -602,7 +615,7 @@ return [
       ["ingest"],
       `
 const { evaluateDuplicateAndClaim } = __m_ingest;
-const base = safeFirst("Select Next Inbox Audio");
+const base = safeLast("Select Next Inbox Audio");
 const outputFiles = Array.isArray($input.first()?.json?.files) ? $input.first().json.files : [];
 const claimPlan = evaluateDuplicateAndClaim(base.targetFile, outputFiles, base.folders);
 
@@ -1820,7 +1833,9 @@ return [
   addConnection(connections, "List Inbox Files", "Select Next Inbox Audio");
   addConnection(connections, "Select Next Inbox Audio", "If Audio Found");
   addConnection(connections, "If Audio Found", "List Outputs Files", 0);
-  addConnection(connections, "If Audio Found", "No Eligible Audio", 1);
+  addConnection(connections, "If Audio Found", "If More Inbox Pages", 1);
+  addConnection(connections, "If More Inbox Pages", "List Inbox Files", 0);
+  addConnection(connections, "If More Inbox Pages", "No Eligible Audio", 1);
   addConnection(connections, "List Outputs Files", "Check Duplicate & Plan Claim");
   addConnection(connections, "Check Duplicate & Plan Claim", "If Duplicate");
 

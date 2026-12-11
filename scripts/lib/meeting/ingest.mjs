@@ -146,21 +146,38 @@ export function buildDriveMoveRequest(fileId, fromFolderId, toFolderId) {
 
 /**
  * Build Google Drive v3 files.list request parameters for inbox audio discovery.
+ * Excludes folders at the Drive query level and supports nextPageToken pagination
+ * so unsupported files in the first page cannot starve eligible recordings on later pages.
  */
-export function buildDriveListInboxRequest(inboxFolderId, pageSize = 50) {
+export function buildDriveListInboxRequest(inboxFolderId, optionsOrPageSize = 50) {
   const safeInbox = normalizeString(inboxFolderId);
   if (!safeInbox) {
     throw new Error("inboxFolderId is required");
   }
+
+  let pageSize = 50;
+  let pageToken = "";
+  if (typeof optionsOrPageSize === "number" && optionsOrPageSize > 0) {
+    pageSize = optionsOrPageSize;
+  } else if (optionsOrPageSize && typeof optionsOrPageSize === "object") {
+    if (typeof optionsOrPageSize.pageSize === "number" && optionsOrPageSize.pageSize > 0) {
+      pageSize = optionsOrPageSize.pageSize;
+    }
+    pageToken = normalizeString(optionsOrPageSize.pageToken);
+  }
+
+  const query = {
+    q: `'${escapeDriveQueryValue(safeInbox)}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+    fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,md5Checksum,webViewLink,trashed)",
+    orderBy: "modifiedTime asc",
+    pageSize,
+    ...(pageToken ? { pageToken } : {}),
+  };
+
   return {
     method: "GET",
     url: DRIVE_FILES_API_URL,
-    query: {
-      q: `'${escapeDriveQueryValue(safeInbox)}' in parents and trashed = false`,
-      fields: "files(id,name,mimeType,size,modifiedTime,md5Checksum,webViewLink,trashed)",
-      orderBy: "modifiedTime asc",
-      pageSize,
-    },
+    query,
   };
 }
 

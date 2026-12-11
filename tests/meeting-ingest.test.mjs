@@ -14,6 +14,7 @@ import {
   selectNextInboxAudioFile,
   evaluateDuplicateAndClaim,
   buildDriveMoveRequest,
+  buildDriveListInboxRequest,
   buildDriveListOutputsRequest,
 } from "../scripts/lib/meeting/ingest.mjs";
 
@@ -300,4 +301,17 @@ test("buildDriveListOutputsRequest filters directly by appProperties(sourceMd5/s
   const legacy = buildDriveListOutputsRequest("out-folder-1", 200);
   assert.equal(legacy.query.q, "'out-folder-1' in parents and trashed = false");
   assert.equal(legacy.query.pageSize, 200);
+});
+
+test("buildDriveListInboxRequest excludes folders, requests nextPageToken, and supports pageToken pagination", () => {
+  const firstPage = buildDriveListInboxRequest("inbox-1");
+  assert.equal(firstPage.method, "GET");
+  assert.ok(firstPage.query.q.includes("'inbox-1' in parents and trashed = false"));
+  assert.ok(firstPage.query.q.includes("mimeType != 'application/vnd.google-apps.folder'"));
+  assert.ok(firstPage.query.fields.includes("nextPageToken"));
+  assert.equal("pageToken" in firstPage.query, false);
+
+  const nextPage = buildDriveListInboxRequest("inbox-1", { pageSize: 50, pageToken: "tok_page_2" });
+  assert.equal(nextPage.query.pageToken, "tok_page_2");
+  assert.equal(nextPage.query.pageSize, 50);
 });
