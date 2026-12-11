@@ -562,7 +562,9 @@ return [
         skippedUnsupported: selection.skippedUnsupported,
         skippedCooldown: selection.skippedCooldown,
       },
-      outputsListRequest: hasCandidate ? buildDriveListOutputsRequest(base.folders.outputs, 200) : null,
+      outputsListRequest: hasCandidate
+        ? buildDriveListOutputsRequest(base.folders.outputs, { targetFile: selection.selected })
+        : null,
     },
   },
 ];`,
@@ -629,6 +631,7 @@ return [
         { name: "removeParents", value: "={{ $json.claimPlan.moveRequest.query.removeParents }}" },
         { name: "fields", value: "={{ $json.claimPlan.moveRequest.query.fields }}" },
       ],
+      onError: "continueErrorOutput",
     }),
   );
 
@@ -678,6 +681,7 @@ return [
         { name: "removeParents", value: "={{ $json.claimPlan.moveRequest.query.removeParents }}" },
         { name: "fields", value: "={{ $json.claimPlan.moveRequest.query.fields }}" },
       ],
+      onError: "continueErrorOutput",
     }),
   );
 
@@ -939,6 +943,7 @@ return [
         collectedWindows: [],
         fallbackTexts: [],
         previousSpeakers: [],
+        passCount: 0,
       },
       step1Request,
     },
@@ -1079,87 +1084,26 @@ return [
       `
 const { escapeDriveQueryValue } = __m_config;
 const { buildStep1TranscribeRequest } = __m_transcribe;
-const {
-  shouldUseWindowedTranscription,
-  createWindowCursor,
-  advanceWindowCursor,
-  mergeTranscriptWindows,
-} = __m_transcript_merge;
+const { stepWindowedTranscriptionState } = __m_transcript_merge;
 
 const state = safeLast("Evaluate Step 1 Poll");
 const parsed = state.lastStep1Parsed || { segments: [], reachedEnd: true, rawText: "" };
-const ts = state.transcribeState || {
-  cursor: null,
-  collectedWindows: [],
-  fallbackTexts: [],
-  previousSpeakers: [],
-};
 
-const collectedWindows = Array.isArray(ts.collectedWindows) ? [...ts.collectedWindows] : [];
-const fallbackTexts = Array.isArray(ts.fallbackTexts) ? [...ts.fallbackTexts] : [];
-const speakerSet = new Set(Array.isArray(ts.previousSpeakers) ? ts.previousSpeakers : []);
+const transition = stepWindowedTranscriptionState({
+  transcribeState: state.transcribeState,
+  parsed,
+  interactionStatus: state.lastStep1Status,
+  config: state.config,
+});
 
-const windowStart = ts.cursor?.currentWindow?.startSeconds ?? 0;
-if (Array.isArray(parsed.segments) && parsed.segments.length > 0) {
-  collectedWindows.push({
-    windowIndex: collectedWindows.length,
-    startSeconds: windowStart,
-    segments: parsed.segments,
-  });
-  for (const seg of parsed.segments) {
-    if (typeof seg?.speaker === "string" && seg.speaker.trim()) {
-      speakerSet.add(seg.speaker.trim());
-    }
-  }
-} else if (typeof parsed.rawText === "string" && parsed.rawText.trim()) {
-  fallbackTexts.push(parsed.rawText.trim());
-}
-
-const previousSpeakers = Array.from(speakerSet);
-let nextCursor = ts.cursor;
-let hasMoreStep1Windows = false;
-
-if (!nextCursor) {
-  const needsWindowing = shouldUseWindowedTranscription({
-    estimatedDurationSeconds: parsed.estimatedDurationSeconds,
-    firstPassResult: parsed,
-    interactionStatus: state.lastStep1Status,
-    config: state.config,
-  });
-
-  const fullyCoveredFirstPass =
-    parsed.reachedEnd === true &&
-    state.lastStep1Status !== "incomplete" &&
-    (parsed.estimatedDurationSeconds === null ||
-      parsed.lastTimestampSeconds >= parsed.estimatedDurationSeconds - 60);
-
-  if (needsWindowing && !fullyCoveredFirstPass) {
-    const overlap = state.config.chunking.overlapSeconds;
-    const nextStart =
-      parsed.segments.length > 0
-        ? Math.max(0, Math.floor(parsed.lastTimestampSeconds || 0) - overlap)
-        : 0;
-    nextCursor = createWindowCursor({
-      windowMinutes: state.config.chunking.windowMinutes,
-      overlapSeconds: overlap,
-      maxWindows: state.config.chunking.maxWindows,
-      startSeconds: nextStart,
-    });
-    hasMoreStep1Windows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
-  }
-} else {
-  nextCursor = advanceWindowCursor(nextCursor, { reachedEnd: parsed.reachedEnd });
-  hasMoreStep1Windows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
-}
-
-if (hasMoreStep1Windows) {
+if (transition.hasMoreWindows) {
   const step1Request = buildStep1TranscribeRequest({
     fileUri: state.geminiFile.uri,
     mimeType: state.geminiFile.mimeType || state.targetFile?.mimeType || "",
     fileName: state.targetFile?.name || "",
     model: state.config.models.transcribe,
-    window: nextCursor.currentWindow,
-    previousSpeakers,
+    window: transition.transcribeState.cursor.currentWindow,
+    previousSpeakers: transition.transcribeState.previousSpeakers,
   });
 
   return [
@@ -1168,19 +1112,13 @@ if (hasMoreStep1Windows) {
         ...state,
         activeInteractionId: null,
         hasMoreStep1Windows: true,
-        transcribeState: {
-          cursor: nextCursor,
-          collectedWindows,
-          fallbackTexts,
-          previousSpeakers,
-        },
+        transcribeState: transition.transcribeState,
         step1Request,
       },
     },
   ];
 }
 
-const merged = mergeTranscriptWindows(collectedWindows);
 const safeRoot = escapeDriveQueryValue(state.folders.root);
 const safeRulesName = escapeDriveQueryValue(state.config.maskingRulesFilename);
 
@@ -1195,10 +1133,8 @@ return [
       startedAtIso: state.startedAtIso,
       activeInteractionId: null,
       hasMoreStep1Windows: false,
-      mergedTranscript: {
-        ...merged,
-        fallbackText: fallbackTexts.join("\\n").trim(),
-      },
+      transcribeState: transition.transcribeState,
+      mergedTranscript: transition.mergedTranscript,
       maskingRulesQuery: \`'\${safeRoot}' in parents and name = '\${safeRulesName}' and trashed = false\`,
     },
   },
@@ -1658,8 +1594,22 @@ const rawErr =
   "PROCESSING_ERROR";
 const safeErrorCode = maskPiiText(String(rawErr).replace(/\\s+/g, " ").trim()).text.slice(0, 100) || "PROCESSING_ERROR";
 
+const hasPostClaimProgress = Boolean(
+  safeLast("Claim File to Processing")?.id ||
+    safeLast("Download Audio from Drive") ||
+    safeLast("Prepare Files Upload Start") ||
+    fileState?.geminiFile?.name ||
+    step1Poll ||
+    step2Poll ||
+    safeLast("Apply Privacy Masking") ||
+    safeLast("Render Unified Markdown") ||
+    safeLast("Upload Markdown to Outputs"),
+);
+
 let stage = "PIPELINE";
-if (safeLast("Upload Markdown to Outputs") && !movedProcessed) {
+if (!hasPostClaimProgress) {
+  stage = claimState.isDuplicate === true ? "MOVE_DUPLICATE" : "CLAIM_PROCESSING";
+} else if (safeLast("Upload Markdown to Outputs") && !movedProcessed) {
   stage = "MOVE_PROCESSED";
 } else if (safeLast("Render Unified Markdown")) {
   stage = "UPLOAD_OUTPUT";
@@ -1681,10 +1631,10 @@ let activeInteractionId = "";
 if (step2Poll?.activeInteractionId && !step2Deleted) {
   activeInteractionId = step2Poll.activeInteractionId;
 } else if (step1Poll?.activeInteractionId && !(step1Adv && step1Adv.hasMoreStep1Windows === false)) {
-  const pollWindows = step1Poll?.transcribeState?.collectedWindows?.length ?? 0;
-  const advWindows = step1Adv?.transcribeState?.collectedWindows?.length ?? 0;
+  const pollPass = step1Poll?.transcribeState?.passCount ?? step1Poll?.transcribeState?.collectedWindows?.length ?? 0;
+  const advPass = step1Adv?.transcribeState?.passCount ?? step1Adv?.transcribeState?.collectedWindows?.length ?? 0;
   const step1Del = safeLast("Step 1 Delete Interaction");
-  const isFreshWindowPoll = !step1Adv || pollWindows >= advWindows;
+  const isFreshWindowPoll = !step1Adv || pollPass >= advPass;
   if (isFreshWindowPoll && (!step1Del || (step1Adv && step1Adv.hasMoreStep1Windows === true))) {
     activeInteractionId = step1Poll.activeInteractionId;
   }
@@ -1693,7 +1643,9 @@ if (step2Poll?.activeInteractionId && !step2Deleted) {
 const targetFile = claimState.targetFile || {};
 const folders = claimState.folders || {};
 const geminiFileName = fileState?.geminiFile?.name || "";
-const canMoveToFailed = Boolean(targetFile.id && folders.processing && folders.failed && !movedProcessed);
+const canMoveToFailed = Boolean(
+  hasPostClaimProgress && targetFile.id && folders.processing && folders.failed && !movedProcessed,
+);
 
 const moveToFailedRequest = canMoveToFailed
   ? buildDriveMoveRequest(targetFile.id, folders.processing, folders.failed)
@@ -1874,12 +1826,12 @@ return [
 
   // Duplicate skip path
   addConnection(connections, "If Duplicate", "Move Duplicate to Processed", 0);
-  addConnection(connections, "Move Duplicate to Processed", "Build Discord Duplicate Payload");
+  addConnection(connections, "Move Duplicate to Processed", "Build Discord Duplicate Payload", 0);
   addConnection(connections, "Build Discord Duplicate Payload", "Discord Duplicate Alert");
 
   // Claim & Upload path
   addConnection(connections, "If Duplicate", "Claim File to Processing", 1);
-  addConnection(connections, "Claim File to Processing", "Download Audio from Drive");
+  addConnection(connections, "Claim File to Processing", "Download Audio from Drive", 0);
   addConnection(connections, "Download Audio from Drive", "Prepare Files Upload Start", 0);
   addConnection(connections, "Prepare Files Upload Start", "Gemini Files Upload Start", 0);
   addConnection(connections, "Gemini Files Upload Start", "Prepare Files Upload Finalize", 0);
@@ -1931,8 +1883,10 @@ return [
   addConnection(connections, "Delete Gemini File (Success)", "Build Discord Completed Payload");
   addConnection(connections, "Build Discord Completed Payload", "Discord Completed Alert");
 
-  // Error Output Wiring (all post-claim failure points -> Collect Failure Context)
+  // Error Output Wiring (claim/duplicate moves & all post-claim failure points -> Collect Failure Context)
   const guardedErrorNodes = [
+    "Move Duplicate to Processed",
+    "Claim File to Processing",
     "Download Audio from Drive",
     "Prepare Files Upload Start",
     "Gemini Files Upload Start",
@@ -2006,13 +1960,47 @@ export function writeMeetingWorkflow({ outputPath = path.join(WORKFLOWS_DIR, WOR
   return { workflow, outputPath };
 }
 
+export const CLI_USAGE =
+  "Usage: node scripts/build-meeting-workflow.mjs [--check | --help]\n" +
+  "  (no options)  Generate and write workflows/02-meeting-transcribe-summarize.json\n" +
+  "  --check       Verify the on-disk workflow JSON matches generator output (read-only)\n" +
+  "  --help, -h    Show this help message and exit without writing files";
+
+export function parseCliArgs(argv = []) {
+  const args = Array.isArray(argv) ? argv : [];
+  if (args.length === 0) {
+    return { mode: "write" };
+  }
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    return { mode: "help" };
+  }
+  if (args.length === 1 && args[0] === "--check") {
+    return { mode: "check" };
+  }
+  return {
+    mode: "error",
+    message: `Unknown or unsupported option(s): ${args.join(" ")}`,
+  };
+}
+
 const isDirectRun =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
-  const checkOnly = process.argv.includes("--check");
+  const cli = parseCliArgs(process.argv.slice(2));
   const targetPath = path.join(WORKFLOWS_DIR, WORKFLOW_FILENAME);
-  if (checkOnly) {
+
+  if (cli.mode === "help") {
+    console.log(CLI_USAGE);
+    process.exit(0);
+  }
+
+  if (cli.mode === "error") {
+    console.error(`[build-meeting-workflow] ${cli.message}\n${CLI_USAGE}`);
+    process.exit(2);
+  }
+
+  if (cli.mode === "check") {
     const generated = buildMeetingWorkflow();
     if (!fs.existsSync(targetPath)) {
       console.error(`[build-meeting-workflow] Missing ${path.relative(PROJECT_ROOT, targetPath)}`);

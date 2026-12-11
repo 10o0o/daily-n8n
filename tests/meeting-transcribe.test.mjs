@@ -29,6 +29,7 @@ import {
   createWindowCursor,
   advanceWindowCursor,
   mergeTranscriptWindows,
+  stepWindowedTranscriptionState,
 } from "../scripts/lib/meeting/transcript-merge.mjs";
 
 test("Gemini Files API resumable upload builders, metadata parser, state evaluation, and delete builder", () => {
@@ -426,4 +427,87 @@ test("mergeTranscriptWindows deduplicates 30s overlap boundary utterances, sorts
   );
   assert.equal(merged.segments[3].text, "추가로 보안 점검 체크리스트 공유드립니다.");
   assert.equal(merged.segments[4].text, "인프라 모니터링 알람 기준도 정리해야 합니다.");
+});
+
+test("stepWindowedTranscriptionState discards truncated JSON fallbacks across first and windowed passes while preserving emergency fallback when all passes fail", () => {
+  // 1. Truncated 1st pass -> discarded, restarts from 00:00, clean windowed merge leaves no JSON artifact
+  const brokenFirstPass = parseStep1TranscriptResponse({
+    id: "int_trunc_1",
+    status: "incomplete",
+    steps: [
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: '{"reached_end":false,"segments":[{"start":"00:00","speaker":"화자 A","text":"잘린 원문',
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(brokenFirstPass.fallback, true);
+  assert.equal(brokenFirstPass.fallbackKind, "RAW_TEXT");
+
+  const t1 = stepWindowedTranscriptionState({
+    transcribeState: null,
+    parsed: brokenFirstPass,
+    interactionStatus: "incomplete",
+  });
+  assert.equal(t1.hasMoreWindows, true);
+  assert.equal(t1.transcribeState.collectedWindows.length, 0);
+  assert.equal(t1.transcribeState.cursor.currentWindow.startSeconds, 0);
+  assert.equal(t1.transcribeState.passCount, 1);
+
+  const goodWin0 = parseStep1TranscriptResponse({
+    id: "int_win_0",
+    status: "completed",
+    steps: [
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              reached_end: true,
+              segments: [
+                { start: "00:02", speaker: "화자 A", text: "정상 복구된 첫 발화입니다." },
+                { start: "01:10", speaker: "화자 B", text: "정상 복구된 둘째 발화입니다." },
+              ],
+            }),
+          },
+        ],
+      },
+    ],
+  });
+  const t2 = stepWindowedTranscriptionState({
+    transcribeState: t1.transcribeState,
+    parsed: goodWin0,
+    interactionStatus: "completed",
+  });
+  assert.equal(t2.hasMoreWindows, false);
+  assert.equal(t2.mergedTranscript.segments.length, 2);
+  assert.equal(t2.mergedTranscript.fallbackText, "");
+  assert.equal(
+    t2.mergedTranscript.segments.some((s) => s.text.includes('{"reached_end"')),
+    false,
+  );
+
+  // 2. If all passes fail JSON parsing (0 structured segments), emergency fallbackText is preserved
+  const capConfig = { chunking: { thresholdMinutes: 30, windowMinutes: 25, overlapSeconds: 30, maxWindows: 1 } };
+  const f1 = stepWindowedTranscriptionState({
+    transcribeState: null,
+    parsed: brokenFirstPass,
+    interactionStatus: "incomplete",
+    config: capConfig,
+  });
+  const f2 = stepWindowedTranscriptionState({
+    transcribeState: f1.transcribeState,
+    parsed: brokenFirstPass,
+    interactionStatus: "completed",
+    config: capConfig,
+  });
+  assert.equal(f2.hasMoreWindows, false);
+  assert.equal(f2.mergedTranscript.segments.length, 0);
+  assert.ok(f2.mergedTranscript.fallbackText.includes("잘린 원문"));
 });

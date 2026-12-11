@@ -302,7 +302,7 @@ function stripJsonCodeFence(text) {
 function buildFallbackSegmentsFromRawText(rawText, fallbackStartSeconds = 0) {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    return [];
+    return { segments: [], fallbackKind: "EMPTY" };
   }
 
   const lines = trimmed
@@ -329,17 +329,20 @@ function buildFallbackSegmentsFromRawText(rawText, fallbackStartSeconds = 0) {
   }
 
   if (parsedLines.length > 0) {
-    return parsedLines;
+    return { segments: parsedLines, fallbackKind: "TIMESTAMPED_LINES" };
   }
 
-  return [
-    {
-      startSeconds: fallbackStartSeconds,
-      start: formatTimestamp(fallbackStartSeconds),
-      speaker: "화자 A",
-      text: trimmed,
-    },
-  ];
+  return {
+    segments: [
+      {
+        startSeconds: fallbackStartSeconds,
+        start: formatTimestamp(fallbackStartSeconds),
+        speaker: "화자 A",
+        text: trimmed,
+      },
+    ],
+    fallbackKind: "RAW_TEXT",
+  };
 }
 
 /**
@@ -354,6 +357,7 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
     return {
       ok: false,
       fallback: true,
+      fallbackKind: "EMPTY",
       parseError: "EMPTY_MODEL_OUTPUT",
       reachedEnd: false,
       estimatedDurationSeconds: null,
@@ -369,7 +373,10 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
   try {
     parsed = JSON.parse(candidateJson);
   } catch (err) {
-    const fallbackSegments = buildFallbackSegmentsFromRawText(rawText, fallbackStartSeconds);
+    const { segments: fallbackSegments, fallbackKind } = buildFallbackSegmentsFromRawText(
+      rawText,
+      fallbackStartSeconds,
+    );
     const lastTs =
       fallbackSegments.length > 0
         ? fallbackSegments[fallbackSegments.length - 1].startSeconds
@@ -377,6 +384,7 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
     return {
       ok: false,
       fallback: true,
+      fallbackKind,
       parseError: `INVALID_JSON: ${err.message}`,
       reachedEnd: false,
       estimatedDurationSeconds: null,
@@ -388,7 +396,10 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
   }
 
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.segments)) {
-    const fallbackSegments = buildFallbackSegmentsFromRawText(rawText, fallbackStartSeconds);
+    const { segments: fallbackSegments, fallbackKind } = buildFallbackSegmentsFromRawText(
+      rawText,
+      fallbackStartSeconds,
+    );
     const lastTs =
       fallbackSegments.length > 0
         ? fallbackSegments[fallbackSegments.length - 1].startSeconds
@@ -396,6 +407,7 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
     return {
       ok: false,
       fallback: true,
+      fallbackKind,
       parseError: "INVALID_SCHEMA: segments array is required",
       reachedEnd: false,
       estimatedDurationSeconds: null,
@@ -457,6 +469,7 @@ export function parseStep1TranscriptResponse(interaction, { fallbackStartSeconds
   return {
     ok: true,
     fallback: false,
+    fallbackKind: null,
     parseError: null,
     reachedEnd,
     estimatedDurationSeconds,

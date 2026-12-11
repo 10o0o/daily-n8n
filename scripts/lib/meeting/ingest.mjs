@@ -166,17 +166,58 @@ export function buildDriveListInboxRequest(inboxFolderId, pageSize = 50) {
 
 /**
  * Build Google Drive v3 files.list request parameters for outputs duplicate check.
+ * When targetFile is provided, filters directly by appProperties(sourceMd5 / sourceFileId)
+ * so duplicate detection scales beyond any single pageSize ceiling.
  */
-export function buildDriveListOutputsRequest(outputsFolderId, pageSize = 200) {
+export function buildDriveListOutputsRequest(outputsFolderId, optionsOrPageSize = 200) {
   const safeOutputs = normalizeString(outputsFolderId);
   if (!safeOutputs) {
     throw new Error("outputsFolderId is required");
   }
+
+  let targetFile = null;
+  let pageSize = 200;
+  if (typeof optionsOrPageSize === "number") {
+    pageSize = optionsOrPageSize;
+  } else if (optionsOrPageSize && typeof optionsOrPageSize === "object") {
+    targetFile = optionsOrPageSize.targetFile ?? null;
+    if (typeof optionsOrPageSize.pageSize === "number" && optionsOrPageSize.pageSize > 0) {
+      pageSize = optionsOrPageSize.pageSize;
+    } else if (targetFile) {
+      pageSize = 20;
+    }
+  }
+
+  const baseQuery = `'${escapeDriveQueryValue(safeOutputs)}' in parents and trashed = false`;
+  const predicates = [];
+
+  if (targetFile && typeof targetFile === "object") {
+    const targetMd5 = normalizeString(targetFile.md5Checksum).toLowerCase();
+    const targetId = normalizeString(targetFile.id);
+    if (targetMd5) {
+      predicates.push(
+        `appProperties has { key='sourceMd5' and value='${escapeDriveQueryValue(targetMd5)}' }`,
+      );
+    }
+    if (targetId) {
+      predicates.push(
+        `appProperties has { key='sourceFileId' and value='${escapeDriveQueryValue(targetId)}' }`,
+      );
+    }
+  }
+
+  const q =
+    predicates.length > 1
+      ? `${baseQuery} and (${predicates.join(" or ")})`
+      : predicates.length === 1
+        ? `${baseQuery} and ${predicates[0]}`
+        : baseQuery;
+
   return {
     method: "GET",
     url: DRIVE_FILES_API_URL,
     query: {
-      q: `'${escapeDriveQueryValue(safeOutputs)}' in parents and trashed = false`,
+      q,
       fields: "files(id,name,webViewLink,appProperties)",
       pageSize,
     },

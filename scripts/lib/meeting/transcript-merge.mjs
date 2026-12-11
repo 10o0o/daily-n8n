@@ -443,3 +443,143 @@ export function mergeTranscriptWindows(windows, options = {}) {
     lastTimestampSeconds,
   };
 }
+
+/**
+ * Advance Step 1 transcription state across initial and windowed passes.
+ * Guarantees truncated/broken JSON fallbacks never pollute collectedWindows or final mergedTranscript
+ * once valid windowed segments are available.
+ */
+export function stepWindowedTranscriptionState({
+  transcribeState = null,
+  parsed = null,
+  interactionStatus = "",
+  config = DEFAULT_MEETING_CONFIG,
+} = {}) {
+  const safeParsed = parsed || { segments: [], reachedEnd: true, rawText: "", fallback: false };
+  const ts = transcribeState || {
+    cursor: null,
+    collectedWindows: [],
+    fallbackTexts: [],
+    previousSpeakers: [],
+    passCount: 0,
+  };
+
+  const collectedWindows = Array.isArray(ts.collectedWindows) ? [...ts.collectedWindows] : [];
+  const fallbackTexts = Array.isArray(ts.fallbackTexts) ? [...ts.fallbackTexts] : [];
+  const speakerSet = new Set(Array.isArray(ts.previousSpeakers) ? ts.previousSpeakers : []);
+  const passCount = (typeof ts.passCount === "number" && Number.isFinite(ts.passCount) ? ts.passCount : 0) + 1;
+
+  const isFirstPass = !ts.cursor;
+  const isFallback = safeParsed.fallback === true || safeParsed.ok === false;
+  const windowStart = ts.cursor?.currentWindow?.startSeconds ?? 0;
+
+  let nextCursor = ts.cursor;
+  let hasMoreWindows = false;
+
+  if (isFirstPass) {
+    const needsWindowing = shouldUseWindowedTranscription({
+      estimatedDurationSeconds: safeParsed.estimatedDurationSeconds,
+      firstPassResult: safeParsed,
+      interactionStatus,
+      config,
+    });
+
+    const fullyCoveredFirstPass =
+      !isFallback &&
+      safeParsed.reachedEnd === true &&
+      String(interactionStatus || "").trim().toLowerCase() !== "incomplete" &&
+      (safeParsed.estimatedDurationSeconds === null ||
+        safeParsed.estimatedDurationSeconds === undefined ||
+        safeParsed.lastTimestampSeconds >= safeParsed.estimatedDurationSeconds - 60);
+
+    const willRestartWindowing = needsWindowing && !fullyCoveredFirstPass;
+
+    if (isFallback && willRestartWindowing) {
+      // Discard truncated/broken 1st-pass fallback segments when re-transcribing from 00:00
+      if (typeof safeParsed.rawText === "string" && safeParsed.rawText.trim()) {
+        fallbackTexts.push(safeParsed.rawText.trim());
+      }
+    } else if (
+      (!isFallback || safeParsed.fallbackKind === "TIMESTAMPED_LINES") &&
+      Array.isArray(safeParsed.segments) &&
+      safeParsed.segments.length > 0
+    ) {
+      collectedWindows.push({
+        windowIndex: collectedWindows.length,
+        startSeconds: 0,
+        segments: safeParsed.segments,
+      });
+      for (const seg of safeParsed.segments) {
+        if (typeof seg?.speaker === "string" && seg.speaker.trim()) {
+          speakerSet.add(seg.speaker.trim());
+        }
+      }
+    } else if (typeof safeParsed.rawText === "string" && safeParsed.rawText.trim()) {
+      fallbackTexts.push(safeParsed.rawText.trim());
+    }
+
+    if (willRestartWindowing) {
+      const overlap = config?.chunking?.overlapSeconds ?? DEFAULT_MEETING_CONFIG.chunking.overlapSeconds;
+      const nextStart =
+        !isFallback && Array.isArray(safeParsed.segments) && safeParsed.segments.length > 0
+          ? Math.max(0, Math.floor(safeParsed.lastTimestampSeconds || 0) - overlap)
+          : 0;
+      nextCursor = createWindowCursor({
+        windowMinutes: config?.chunking?.windowMinutes ?? DEFAULT_MEETING_CONFIG.chunking.windowMinutes,
+        overlapSeconds: overlap,
+        maxWindows: config?.chunking?.maxWindows ?? DEFAULT_MEETING_CONFIG.chunking.maxWindows,
+        startSeconds: nextStart,
+      });
+      hasMoreWindows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
+    }
+  } else {
+    const canKeepSegments =
+      (!isFallback || safeParsed.fallbackKind === "TIMESTAMPED_LINES") &&
+      Array.isArray(safeParsed.segments) &&
+      safeParsed.segments.length > 0;
+
+    if (canKeepSegments) {
+      collectedWindows.push({
+        windowIndex: collectedWindows.length,
+        startSeconds: windowStart,
+        segments: safeParsed.segments,
+      });
+      for (const seg of safeParsed.segments) {
+        if (typeof seg?.speaker === "string" && seg.speaker.trim()) {
+          speakerSet.add(seg.speaker.trim());
+        }
+      }
+    } else if (typeof safeParsed.rawText === "string" && safeParsed.rawText.trim()) {
+      fallbackTexts.push(safeParsed.rawText.trim());
+    }
+
+    nextCursor = advanceWindowCursor(ts.cursor, { reachedEnd: safeParsed.reachedEnd });
+    hasMoreWindows = Boolean(nextCursor && !nextCursor.done && nextCursor.currentWindow);
+  }
+
+  const nextTranscribeState = {
+    cursor: nextCursor,
+    collectedWindows,
+    fallbackTexts,
+    previousSpeakers: Array.from(speakerSet),
+    passCount,
+  };
+
+  if (hasMoreWindows) {
+    return {
+      hasMoreWindows: true,
+      transcribeState: nextTranscribeState,
+      mergedTranscript: null,
+    };
+  }
+
+  const merged = mergeTranscriptWindows(collectedWindows);
+  return {
+    hasMoreWindows: false,
+    transcribeState: nextTranscribeState,
+    mergedTranscript: {
+      ...merged,
+      fallbackText: merged.segments.length > 0 ? "" : fallbackTexts.join("\n").trim(),
+    },
+  };
+}

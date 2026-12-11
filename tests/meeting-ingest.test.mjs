@@ -14,6 +14,7 @@ import {
   selectNextInboxAudioFile,
   evaluateDuplicateAndClaim,
   buildDriveMoveRequest,
+  buildDriveListOutputsRequest,
 } from "../scripts/lib/meeting/ingest.mjs";
 
 test("resolveMeetingConfig returns defaults and applies MEETING_* env overrides safely", () => {
@@ -270,4 +271,33 @@ test("buildDriveMoveRequest rejects missing required identifiers", () => {
   assert.throws(() => buildDriveMoveRequest("", "from", "to"), /fileId/);
   assert.throws(() => buildDriveMoveRequest("file-1", "", "to"), /fromFolderId/);
   assert.throws(() => buildDriveMoveRequest("file-1", "from", ""), /toFolderId/);
+});
+
+test("buildDriveListOutputsRequest filters directly by appProperties(sourceMd5/sourceFileId) when targetFile is provided", () => {
+  const filtered = buildDriveListOutputsRequest("out-folder-1", {
+    targetFile: { id: "file'123", md5Checksum: "ABCDEF123456" },
+  });
+  assert.equal(filtered.method, "GET");
+  assert.equal(filtered.query.pageSize, 20);
+  assert.ok(filtered.query.q.includes("'out-folder-1' in parents and trashed = false"));
+  assert.ok(
+    filtered.query.q.includes("appProperties has { key='sourceMd5' and value='abcdef123456' }"),
+  );
+  assert.ok(
+    filtered.query.q.includes("appProperties has { key='sourceFileId' and value='file\\'123' }"),
+  );
+
+  // Fallback when md5Checksum is absent: queries by sourceFileId only
+  const idOnly = buildDriveListOutputsRequest("out-folder-1", {
+    targetFile: { id: "file-only-1" },
+  });
+  assert.ok(!idOnly.query.q.includes("sourceMd5"));
+  assert.ok(
+    idOnly.query.q.includes("appProperties has { key='sourceFileId' and value='file-only-1' }"),
+  );
+
+  // Backward-compatible unfiltered call
+  const legacy = buildDriveListOutputsRequest("out-folder-1", 200);
+  assert.equal(legacy.query.q, "'out-folder-1' in parents and trashed = false");
+  assert.equal(legacy.query.pageSize, 200);
 });

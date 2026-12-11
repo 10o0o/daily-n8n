@@ -1,10 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildMeetingWorkflow, WORKFLOW_NAME, WORKFLOW_FILENAME } from "../scripts/build-meeting-workflow.mjs";
+import {
+  buildMeetingWorkflow,
+  parseCliArgs,
+  WORKFLOW_NAME,
+  WORKFLOW_FILENAME,
+} from "../scripts/build-meeting-workflow.mjs";
 import { canonicalize, normalizeWorkflowForGit, resolveCredentialsForTarget } from "../scripts/lib/n8n-sync.mjs";
 import { validateWorkflowJson } from "../scripts/lib/repo-check.mjs";
 
@@ -178,8 +184,10 @@ test("workflow graph wires full pipeline, triggers, cleanup nodes, and failure i
     assert.equal(reachableFromManual.has(name), true, `Node "${name}" not reachable from Manual Trigger`);
   }
 
-  // Verify error outputs from post-claim processing nodes wire into Collect Failure Context
+  // Verify error outputs from claim/duplicate moves and post-claim processing nodes wire into Collect Failure Context
   const criticalGuardedNodes = [
+    "Move Duplicate to Processed",
+    "Claim File to Processing",
     "Download Audio from Drive",
     "Gemini Files Upload Start",
     "Gemini Files Upload Finalize",
@@ -398,4 +406,246 @@ test("all Code nodes are self-contained JS without external imports and execute 
   assert.equal(failDiscordJson.includes("010-9999-8888"), false);
   assert.equal(failDiscordJson.includes("failed@example.com"), false);
   assert.equal(failDiscordJson.includes("STEP1_TRANSCRIBE"), true);
+});
+
+test("Advance Step 1 Window discards truncated 1st-pass JSON fallback when starting windowed re-transcription", () => {
+  const wf = loadWorkflowFile();
+  const byName = new Map(wf.nodes.map((n) => [n.name, n]));
+  const configOut = runN8nCodeNode(byName.get("Config"), {});
+  const config = configOut[0].json.config;
+  const folders = {
+    root: "r1",
+    inbox: "i1",
+    processing: "p1",
+    outputs: "o1",
+    processed: "d1",
+    failed: "f1",
+  };
+  const targetFile = { id: "drv-long-1", name: "긴회의.mp3", mimeType: "audio/mpeg", md5Checksum: "aaa111" };
+  const geminiFile = {
+    name: "files/long-audio",
+    uri: "https://generativelanguage.googleapis.com/v1beta/files/long-audio",
+    mimeType: "audio/mpeg",
+  };
+
+  // Pass 1: incomplete interaction returning truncated JSON
+  const truncatedJson =
+    '{"reached_end":false,"segments":[{"start":"00:00","speaker":"화자 A","text":"중간에 잘린 JSON 발화';
+  const evalPass1 = runN8nCodeNode(byName.get("Evaluate Step 1 Poll"), {
+    inputJson: {
+      id: "int-pass-1",
+      status: "incomplete",
+      steps: [{ type: "model_output", content: [{ type: "text", text: truncatedJson }] }],
+    },
+    nodeOutputs: {
+      "Wait Step 1 Poll": {
+        config,
+        folders,
+        targetFile,
+        geminiFile,
+        startedAtMs: Date.now() - 2000,
+        startedAtIso: "2026-12-11T10:00:00.000Z",
+        step1PollAttempt: 0,
+        maxStep1PollAttempts: 120,
+        transcribeState: {
+          cursor: null,
+          collectedWindows: [],
+          fallbackTexts: [],
+          previousSpeakers: [],
+        },
+      },
+    },
+  })[0].json;
+
+  const advPass1 = runN8nCodeNode(byName.get("Advance Step 1 Window"), {
+    nodeOutputs: { "Evaluate Step 1 Poll": evalPass1 },
+  })[0].json;
+
+  assert.equal(advPass1.hasMoreStep1Windows, true);
+  assert.equal(advPass1.transcribeState.cursor.currentWindow.startSeconds, 0);
+  assert.equal(
+    advPass1.transcribeState.collectedWindows.length,
+    0,
+    "Truncated 1st-pass fallback JSON must not be pushed into collectedWindows",
+  );
+
+  // Window 0 (00:00~25:00): clean structured JSON
+  const evalWin0 = runN8nCodeNode(byName.get("Evaluate Step 1 Poll"), {
+    inputJson: {
+      id: "int-win-0",
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                reached_end: false,
+                segments: [
+                  { start: "00:05", speaker: "화자 A", text: "회의를 시작하겠습니다." },
+                  { start: "24:40", speaker: "화자 B", text: "배포 일정은 다음 주 화요일로 맞춥니다." },
+                ],
+              }),
+            },
+          ],
+        },
+      ],
+    },
+    nodeOutputs: {
+      "Wait Step 1 Poll": {
+        ...advPass1,
+        step1PollAttempt: 0,
+        maxStep1PollAttempts: 120,
+      },
+    },
+  })[0].json;
+
+  const advWin0 = runN8nCodeNode(byName.get("Advance Step 1 Window"), {
+    nodeOutputs: { "Evaluate Step 1 Poll": evalWin0 },
+  })[0].json;
+
+  assert.equal(advWin0.hasMoreStep1Windows, true);
+  assert.equal(advWin0.transcribeState.cursor.currentWindow.startSeconds, 1470);
+
+  // Window 1 (24:30~49:30): clean structured JSON overlapping 24:40 utterance
+  const evalWin1 = runN8nCodeNode(byName.get("Evaluate Step 1 Poll"), {
+    inputJson: {
+      id: "int-win-1",
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                reached_end: true,
+                segments: [
+                  { start: "24:42", speaker: "화자 B", text: "배포 일정은 다음주 화요일로 맞춥니다." },
+                  { start: "26:10", speaker: "화자 A", text: "네, 마무리하겠습니다." },
+                ],
+              }),
+            },
+          ],
+        },
+      ],
+    },
+    nodeOutputs: {
+      "Wait Step 1 Poll": {
+        ...advWin0,
+        step1PollAttempt: 0,
+        maxStep1PollAttempts: 120,
+      },
+    },
+  })[0].json;
+
+  const advWin1 = runN8nCodeNode(byName.get("Advance Step 1 Window"), {
+    nodeOutputs: { "Evaluate Step 1 Poll": evalWin1 },
+  })[0].json;
+
+  assert.equal(advWin1.hasMoreStep1Windows, false);
+  assert.equal(advWin1.mergedTranscript.duplicatesRemoved, 1);
+  assert.equal(advWin1.mergedTranscript.segments.length, 3);
+  assert.equal(advWin1.mergedTranscript.fallbackText, "");
+  const allMergedText = advWin1.mergedTranscript.segments.map((s) => s.text).join("\n");
+  assert.equal(allMergedText.includes('{"reached_end"'), false);
+  assert.equal(allMergedText.includes("중간에 잘린 JSON"), false);
+});
+
+test("Select Next Inbox Audio uses appProperties MD5/fileId query and pre-claim move errors route cleanly to Discord without moving unclaimed files", () => {
+  const wf = loadWorkflowFile();
+  const byName = new Map(wf.nodes.map((n) => [n.name, n]));
+  const config = runN8nCodeNode(byName.get("Config"), {})[0].json.config;
+
+  // 1. Select Next Inbox Audio builds direct appProperties duplicate lookup query (no 200-item ceiling)
+  const selectOut = runN8nCodeNode(byName.get("Select Next Inbox Audio"), {
+    inputJson: {
+      files: [
+        {
+          id: "drv-audio-1",
+          name: "회의.mp3",
+          mimeType: "audio/mpeg",
+          modifiedTime: "2026-12-11T00:00:00.000Z",
+          md5Checksum: "DEADBEEF01",
+        },
+      ],
+    },
+    nodeOutputs: {
+      "Merge Failed Folder": {
+        config,
+        folders: { ...config.folders, processing: "proc-1", failed: "fail-1" },
+        startedAtMs: Date.now(),
+        startedAtIso: "2026-12-11T10:00:00.000Z",
+      },
+    },
+  })[0].json;
+
+  assert.equal(selectOut.hasCandidate, true);
+  assert.ok(
+    selectOut.outputsListRequest.query.q.includes(
+      "appProperties has { key='sourceMd5' and value='deadbeef01' }",
+    ),
+  );
+  assert.ok(
+    selectOut.outputsListRequest.query.q.includes(
+      "appProperties has { key='sourceFileId' and value='drv-audio-1' }",
+    ),
+  );
+
+  // 2. Claim File to Processing failure -> stage CLAIM_PROCESSING, canMoveToFailed=false (still in inbox)
+  const claimFailCtx = runN8nCodeNode(byName.get("Collect Failure Context"), {
+    inputJson: { message: "DRIVE_PATCH_403" },
+    nodeOutputs: {
+      "Check Duplicate & Plan Claim": {
+        isDuplicate: false,
+        targetFile: { id: "drv-audio-1", name: "회의.mp3" },
+        folders: { inbox: "in-1", processing: "proc-1", failed: "fail-1" },
+        startedAtMs: Date.now() - 1000,
+      },
+    },
+  })[0].json;
+  assert.equal(claimFailCtx.stage, "CLAIM_PROCESSING");
+  assert.equal(claimFailCtx.canMoveToFailed, false);
+
+  // 3. Move Duplicate to Processed failure -> stage MOVE_DUPLICATE, canMoveToFailed=false
+  const dupFailCtx = runN8nCodeNode(byName.get("Collect Failure Context"), {
+    inputJson: { message: "DRIVE_DUP_MOVE_500" },
+    nodeOutputs: {
+      "Check Duplicate & Plan Claim": {
+        isDuplicate: true,
+        targetFile: { id: "drv-audio-1", name: "회의.mp3" },
+        folders: { inbox: "in-1", processing: "proc-1", failed: "fail-1" },
+        startedAtMs: Date.now() - 1000,
+      },
+    },
+  })[0].json;
+  assert.equal(dupFailCtx.stage, "MOVE_DUPLICATE");
+  assert.equal(dupFailCtx.canMoveToFailed, false);
+});
+
+test("build-meeting-workflow CLI handles --help and rejects unknown flags without modifying files", () => {
+  assert.deepEqual(parseCliArgs([]), { mode: "write" });
+  assert.deepEqual(parseCliArgs(["--check"]), { mode: "check" });
+  assert.deepEqual(parseCliArgs(["--help"]), { mode: "help" });
+  assert.deepEqual(parseCliArgs(["-h"]), { mode: "help" });
+  assert.equal(parseCliArgs(["--unknown"]).mode, "error");
+  assert.equal(parseCliArgs(["--check", "--help"]).mode, "error");
+
+  const scriptPath = path.join(PROJECT_ROOT, "scripts", "build-meeting-workflow.mjs");
+  const mtimeBefore = fs.statSync(WORKFLOW_PATH).mtimeMs;
+
+  const helpOutput = execFileSync(process.execPath, [scriptPath, "--help"], { encoding: "utf8" });
+  assert.ok(helpOutput.includes("--check"));
+  assert.ok(helpOutput.includes("--help"));
+  assert.equal(fs.statSync(WORKFLOW_PATH).mtimeMs, mtimeBefore, "--help must not write workflow file");
+
+  let failedExitCode = 0;
+  try {
+    execFileSync(process.execPath, [scriptPath, "--bogus-flag"], { stdio: "pipe" });
+  } catch (err) {
+    failedExitCode = err.status;
+  }
+  assert.notEqual(failedExitCode, 0, "Unknown CLI option must exit non-zero");
+  assert.equal(fs.statSync(WORKFLOW_PATH).mtimeMs, mtimeBefore, "Unknown CLI option must not write workflow file");
 });
