@@ -11,11 +11,11 @@ export const MEETING_FOLDER_NAMES = Object.freeze([
 
 export const DEFAULT_MEETING_CONFIG = Object.freeze({
   folders: Object.freeze({
-    root: "1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS",
-    inbox: "1GU1T9gTxUcKlZD5ICYkr8egzStJokmYC",
+    root: "",
+    inbox: "",
     processing: "",
-    outputs: "1S-MXxMir-nVmF4WDQQz9EcSwYko7v6PL",
-    processed: "1FqlwhCZsxdvVFO0XK2dff0f6JILUamSg",
+    outputs: "",
+    processed: "",
     failed: "",
   }),
   models: Object.freeze({

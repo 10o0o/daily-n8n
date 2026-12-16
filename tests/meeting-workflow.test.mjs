@@ -247,9 +247,14 @@ test("all Code nodes are self-contained JS without external imports and execute 
 
   const byName = new Map(wf.nodes.map((n) => [n.name, n]));
 
-  // 1. Config node honors MEETING_* overrides
+  // 1. Config node requires MEETING_ROOT_FOLDER_ID and honors MEETING_* overrides
+  assert.throws(() => runN8nCodeNode(byName.get("Config"), { env: {} }), /MEETING_ROOT_FOLDER_ID/);
   const configOut = runN8nCodeNode(byName.get("Config"), {
     env: {
+      MEETING_ROOT_FOLDER_ID: "test-root-id",
+      MEETING_INBOX_FOLDER_ID: "test-inbox-id",
+      MEETING_OUTPUTS_FOLDER_ID: "test-outputs-id",
+      MEETING_PROCESSED_FOLDER_ID: "test-processed-id",
       MEETING_COOLDOWN_SECONDS: "90",
       MEETING_TRANSCRIBE_MODEL: "gemini-4-hydrogen",
       MEETING_SUMMARY_MODEL: "gemini-4-neon",
@@ -412,7 +417,9 @@ test("all Code nodes are self-contained JS without external imports and execute 
 test("Advance Step 1 Window discards truncated 1st-pass JSON fallback when starting windowed re-transcription", () => {
   const wf = loadWorkflowFile();
   const byName = new Map(wf.nodes.map((n) => [n.name, n]));
-  const configOut = runN8nCodeNode(byName.get("Config"), {});
+  const configOut = runN8nCodeNode(byName.get("Config"), {
+    env: { MEETING_ROOT_FOLDER_ID: "r1" },
+  });
   const config = configOut[0].json.config;
   const folders = {
     root: "r1",
@@ -557,7 +564,14 @@ test("Advance Step 1 Window discards truncated 1st-pass JSON fallback when start
 test("Select Next Inbox Audio uses appProperties MD5/fileId query and pre-claim move errors route cleanly to Discord without moving unclaimed files", () => {
   const wf = loadWorkflowFile();
   const byName = new Map(wf.nodes.map((n) => [n.name, n]));
-  const config = runN8nCodeNode(byName.get("Config"), {})[0].json.config;
+  const config = runN8nCodeNode(byName.get("Config"), {
+    env: {
+      MEETING_ROOT_FOLDER_ID: "r1",
+      MEETING_INBOX_FOLDER_ID: "i1",
+      MEETING_OUTPUTS_FOLDER_ID: "o1",
+      MEETING_PROCESSED_FOLDER_ID: "d1",
+    },
+  })[0].json.config;
 
   // 1. Select Next Inbox Audio builds direct appProperties duplicate lookup query (no 200-item ceiling)
   const selectOut = runN8nCodeNode(byName.get("Select Next Inbox Audio"), {
@@ -654,7 +668,14 @@ test("build-meeting-workflow CLI handles --help and rejects unknown flags withou
 test("Select Next Inbox Audio paginates via nextPageToken when page 1 has only unsupported files and Check Duplicate reads page 2 result", () => {
   const wf = loadWorkflowFile();
   const byName = new Map(wf.nodes.map((n) => [n.name, n]));
-  const config = runN8nCodeNode(byName.get("Config"), {})[0].json.config;
+  const config = runN8nCodeNode(byName.get("Config"), {
+    env: {
+      MEETING_ROOT_FOLDER_ID: "r1",
+      MEETING_INBOX_FOLDER_ID: "i1",
+      MEETING_OUTPUTS_FOLDER_ID: "o1",
+      MEETING_PROCESSED_FOLDER_ID: "d1",
+    },
+  })[0].json.config;
   const mergeFailedOut = {
     config,
     folders: { ...config.folders, processing: "proc-1", failed: "fail-1" },

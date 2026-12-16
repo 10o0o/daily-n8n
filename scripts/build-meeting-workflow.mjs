@@ -380,6 +380,9 @@ export function buildMeetingWorkflow() {
 const { resolveMeetingConfig, escapeDriveQueryValue } = __m_config;
 const envSource = typeof $env === "object" && $env !== null ? $env : {};
 const config = resolveMeetingConfig(envSource);
+if (!config.folders.root) {
+  throw new Error("MEETING_ROOT_FOLDER_ID environment variable is required");
+}
 const startedAtMs = Date.now();
 const safeRoot = escapeDriveQueryValue(config.folders.root);
 

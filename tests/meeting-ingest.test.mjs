@@ -20,10 +20,10 @@ import {
 
 test("resolveMeetingConfig returns defaults and applies MEETING_* env overrides safely", () => {
   const defaults = resolveMeetingConfig({});
-  assert.equal(defaults.folders.root, "1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS");
-  assert.equal(defaults.folders.inbox, "1GU1T9gTxUcKlZD5ICYkr8egzStJokmYC");
-  assert.equal(defaults.folders.outputs, "1S-MXxMir-nVmF4WDQQz9EcSwYko7v6PL");
-  assert.equal(defaults.folders.processed, "1FqlwhCZsxdvVFO0XK2dff0f6JILUamSg");
+  assert.equal(defaults.folders.root, "");
+  assert.equal(defaults.folders.inbox, "");
+  assert.equal(defaults.folders.outputs, "");
+  assert.equal(defaults.folders.processed, "");
   assert.equal(defaults.folders.processing, "");
   assert.equal(defaults.folders.failed, "");
   assert.equal(defaults.models.transcribe, "gemini-4-hydrogen");
@@ -75,20 +75,20 @@ test("resolveMeetingConfig returns defaults and applies MEETING_* env overrides 
 });
 
 test("Drive subfolder lookup and create request builders construct valid Drive v3 payloads", () => {
-  const lookup = buildDriveSubfolderLookupRequest("1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS", "processing");
+  const lookup = buildDriveSubfolderLookupRequest("test-root-folder-id", "processing");
   assert.equal(lookup.method, "GET");
   assert.equal(lookup.url, "https://www.googleapis.com/drive/v3/files");
-  assert.ok(lookup.query.q.includes("'1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS' in parents"));
+  assert.ok(lookup.query.q.includes("'test-root-folder-id' in parents"));
   assert.ok(lookup.query.q.includes("name = 'processing'"));
   assert.ok(lookup.query.q.includes("application/vnd.google-apps.folder"));
 
-  const create = buildDriveCreateFolderRequest("1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS", "failed");
+  const create = buildDriveCreateFolderRequest("test-root-folder-id", "failed");
   assert.equal(create.method, "POST");
   assert.equal(create.url, "https://www.googleapis.com/drive/v3/files");
   assert.deepEqual(create.body, {
     name: "failed",
     mimeType: "application/vnd.google-apps.folder",
-    parents: ["1fLuUdVGyAmhUF5bBZJbMiGr5uxlVO0PS"],
+    parents: ["test-root-folder-id"],
   });
 });
 
