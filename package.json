@@ -15,6 +15,7 @@
     "wf:pull-local": "node scripts/wf-pull-local.mjs",
     "wf:pull-prod": "node scripts/wf-pull-prod.mjs",
     "wf:push-local": "node scripts/wf-push-local.mjs",
+    "wf:build-lead-radar": "node scripts/build-lead-radar-workflow.mjs",
     "wf:diff": "node scripts/wf-deploy.mjs --dry-run",
     "wf:deploy": "node scripts/wf-deploy.mjs",
     "deploy:infra": "bash scripts/deploy-infra.sh",

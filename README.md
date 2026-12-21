@@ -71,8 +71,29 @@ npm run wf:deploy
 | `npm run wf:pull-local` | 로컬 n8n → `workflows/*.json` 추출 |
 | `npm run wf:pull-prod` | 운영 n8n → `workflows/*.json` 역동기화 (운영 UI 긴급 수정 회수) |
 | `npm run wf:push-local` | `workflows/*.json` → 로컬 n8n 반영 |
+| `npm run wf:build-lead-radar` | `scripts/lib/lead-radar.mjs` 기준으로 `workflows/02-oraeweb-lead-radar.json` 재생성 |
 | `npm run wf:diff` | 운영 반영 전 Diff & Credential 누락 사전 검증 (`--dry-run`) |
 | `npm run wf:deploy` | 워크플로우만 운영에 반영 (`--prune` 추가 시 Git에 없는 운영 워크플로우 정리) |
 | `npm run deploy:infra` | `docker-compose` / 백업 스크립트 / `.env.prod`만 `my-cloud`에 배포 |
 | `npm run deploy` | 인프라 + 워크플로우 통합 배포 |
 | `npm run backup:prod` | 운영 Postgres 즉시 백업 |
+
+---
+
+## 3. 외주 플랫폼 & 오래웹 문의 통합 레이더 (`02-oraeweb-lead-radar`)
+
+위시켓·프리모아·크몽·숨고·원티드긱스·캐스팅엔·이랜서 알림 메일과 오래웹 공식 홈페이지 문의(`[오래웹 문의 OR-...]`)를 한 파이프라인으로 모아 적합 공고만 선별하고, 플랫폼 규정에 맞춘 지원서/답장 초안을 생성해 텔레그램·슬랙으로 발송합니다.
+
+### A. 필수 1회 설정
+1. **수신 메일함 통합 & n8n IMAP Credential 등록**
+   - 각 외주 플랫폼의 알림 수신 이메일을 `contact@oraeweb.com`(또는 전용 IMAP 수신함)으로 맞추거나 자동 전달(Forwarding)을 설정합니다.
+   - n8n UI → **Credentials → Add Credential → IMAP**을 선택하고 이름을 정확히 **`Lead Inbox IMAP`**으로 저장합니다.
+2. **환경 변수 설정 (`.env` / 서버 `/opt/daily-n8n/.env`)**
+   - `GEMINI_API_KEY`: Gemini AI 적합도 채점 및 맞춤 지원서 초안 생성 (미설정 또는 API 장애 시 내장 규칙 엔진으로 자동 Fallback)
+   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`: 텔레그램 푸시 알림 (초안 `<pre>` 블록 원탭 복사 지원)
+   - `SLACK_WEBHOOK_URL`: 슬랙 Incoming Webhook 블록 카드 알림
+   - `LEAD_WEBHOOK_SECRET`: 실시간 웹훅(`POST /webhook/oraeweb-lead-intake`) 호출 시 `x-lead-secret` 헤더 검증값
+   - 환경 변수 추가 후 컨테이너에 반영하려면 로컬은 `npm run local:up`, 운영은 `npm run deploy:infra`를 실행합니다.
+3. **사전 테스트 및 활성화**
+   - n8n UI에서 `02-oraeweb-lead-radar`를 열고 **Execute workflow**를 클릭하면 내장 샘플 4건(오래웹 직접 문의 S등급, 위시켓 예약·결제 공고, 크몽 외부링크 자동 제거 초안, 원티드긱스 상주 공고 자동 차단)으로 즉시 검증할 수 있습니다.
+   - 정상 수신을 확인한 뒤 우측 상단 **Active** 토글을 켜서 실시간 감시를 시작합니다.
