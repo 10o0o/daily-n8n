@@ -259,6 +259,11 @@ test("workflows/02-oraeweb-lead-radar.json passes GitOps validation and executes
     return found;
   };
 
+  assert.equal(
+    getNode("Lead Inbox (IMAP)").parameters.mailbox,
+    "={{ $env.LEAD_IMAP_MAILBOX || 'Leads' }}",
+  );
+
   // Compile actual workflow jsCode in a strict AsyncFunction with require shadowed as undefined
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const runCodeNode = async (nodeName, inputItems, staticState, nodeLookup = {}) => {

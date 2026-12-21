@@ -55,6 +55,7 @@ services:
 
       # Oraeweb Lead Radar (02-oraeweb-lead-radar) optional runtime variables
       ORAEWEB_SITE_ORIGIN: ${ORAEWEB_SITE_ORIGIN:-}
+      LEAD_IMAP_MAILBOX: ${LEAD_IMAP_MAILBOX:-Leads}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LEAD_GEMINI_MODEL: ${LEAD_GEMINI_MODEL:-gemini-2.5-flash}
       LEAD_MIN_SCORE: ${LEAD_MIN_SCORE:-55}

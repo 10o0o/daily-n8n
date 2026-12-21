@@ -1891,7 +1891,7 @@ export function buildLeadRadarWorkflow() {
         parameters: {
           content: [
             "## 오래웹 외주 플랫폼 & 공식 문의 통합 AI 레이더 (`02-oraeweb-lead-radar`)",
-            "- **수집 채널**: (1) `Lead Inbox IMAP` 메일함(위시켓·프리모아·크몽·숨고·원티드긱스·캐스팅엔·이랜서 + `[오래웹 문의 OR-...]` 수신 메일) / (2) `POST /webhook/oraeweb-lead-intake` 실시간 웹훅 / (3) 수동 샘플 테스트",
+            "- **수집 채널**: (1) `Lead Inbox IMAP` (`LEAD_IMAP_MAILBOX`, 기본값 `Leads` 라벨/메일함 — 위시켓·프리모아·크몽·숨고·원티드긱스·캐스팅엔·이랜서 + `[오래웹 문의 OR-...]` 수신 메일) / (2) `POST /webhook/oraeweb-lead-intake` 실시간 웹훅 / (3) 수동 샘플 테스트",
             "- **선별 & 초안**: 상주·마케팅·네이티브앱·초저단가 통구축 자동 차단 → Gemini JSON 분석(실패·미설정 시 규칙 엔진 자동 Fallback) → 플랫폼 정책 맞춤 지원서/회신 초안 생성(크몽·숨고 외부 링크/연락처 자동 제거)",
             "- **알림 채널**: `.env`에 설정된 텔레그램(`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) 및 슬랙(`SLACK_WEBHOOK_URL`) 병렬 발송",
           ].join("\n"),
@@ -1924,7 +1924,7 @@ export function buildLeadRadarWorkflow() {
       },
       {
         parameters: {
-          mailbox: "INBOX",
+          mailbox: "={{ $env.LEAD_IMAP_MAILBOX || 'Leads' }}",
           postProcessAction: "read",
           format: "simple",
           options: {},

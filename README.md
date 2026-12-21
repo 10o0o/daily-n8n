@@ -89,6 +89,7 @@ npm run wf:deploy
    - 각 외주 플랫폼의 알림 수신 이메일을 `contact@oraeweb.com`(또는 전용 IMAP 수신함)으로 맞추거나 자동 전달(Forwarding)을 설정합니다.
    - n8n UI → **Credentials → Add Credential → IMAP**을 선택하고 이름을 정확히 **`Lead Inbox IMAP`**으로 저장합니다.
 2. **환경 변수 설정 (`.env` / 서버 `/opt/daily-n8n/.env`)**
+   - `LEAD_IMAP_MAILBOX`: 감시할 IMAP 라벨/메일함 이름 (기본값 `Leads` — 기존 Gmail에서 외주 메일만 `Leads` 라벨로 분류할 때 개인 편지함 읽음 간섭 방지, 전용 계정 사용 시 `INBOX` 지정 가능)
    - `GEMINI_API_KEY`: Gemini AI 적합도 채점 및 맞춤 지원서 초안 생성 (미설정 또는 API 장애 시 내장 규칙 엔진으로 자동 Fallback)
    - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`: 텔레그램 푸시 알림 (초안 `<pre>` 블록 원탭 복사 지원)
    - `SLACK_WEBHOOK_URL`: 슬랙 Incoming Webhook 블록 카드 알림
